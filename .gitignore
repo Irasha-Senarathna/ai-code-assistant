@@ -3,3 +3,10 @@ node_modules
 dist
 build
 .DS_Store
+
+# backend runtime data (demo "DB" + vector store + uploaded files)
+backend/data/users.json
+backend/data/vectorDB.json
+backend/uploads/
+uploads/
+coverage/
