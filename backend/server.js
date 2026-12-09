@@ -38,8 +38,13 @@ if (process.env.MOCK_AI === "true") {
   console.log("MOCK_AI=true — Gemini calls (embeddings + generation) are mocked, no API key required.");
 }
 
-app.listen(PORT, () => {
-  console.log(`Server running on port ${PORT}`);
-});
+// Only bind a real listener when this file is run directly (node backend/server.js).
+// Tests `require("../server")` to get the Express app for supertest without
+// starting a real server / binding a port.
+if (require.main === module) {
+  app.listen(PORT, () => {
+    console.log(`Server running on port ${PORT}`);
+  });
+}
 
 module.exports = app;
