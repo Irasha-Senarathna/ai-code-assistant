@@ -36,12 +36,14 @@ export default function App() {
     return chats.find((c) => c.id === currentChatId)?.messages || [];
   }, [chats, currentChatId]);
 
-  // Helper setter to maintain compatibility with existing message update logic
-  const setMessages = (updater) => {
-    if (!currentChatId) return;
+  // Helper setter to maintain compatibility with existing message update logic.
+  // Accepts an explicit chatId so callers in sendMessage() can target a chat
+  // created moments earlier, before the currentChatId state has re-rendered.
+  const setMessages = (updater, chatId = currentChatId) => {
+    if (!chatId) return;
     setChats((prevChats) =>
       prevChats.map((chat) => {
-        if (chat.id === currentChatId) {
+        if (chat.id === chatId) {
           const nextMessages = typeof updater === "function" ? updater(chat.messages) : updater;
           const newTitle = chat.title === "New Chat" && nextMessages.length > 0
             ? nextMessages[0].text.slice(0, 25) + "..."
@@ -76,6 +78,15 @@ export default function App() {
   const sendMessage = async () => {
     if (!input.trim() && !pendingFile) return;
 
+    // Lazily create a chat if the user sends a message with none selected,
+    // so a brand-new session works without clicking "+ New Chat" first.
+    let activeChatId = currentChatId;
+    if (!activeChatId) {
+      activeChatId = Date.now();
+      setChats((prev) => [{ id: activeChatId, title: "New Chat", messages: [] }, ...prev]);
+      setCurrentChatId(activeChatId);
+    }
+
     let currentInput = input;
     let fileData = null;
     let fileCtxPrefix = "";
@@ -88,6 +99,7 @@ export default function App() {
 
         const uploadRes = await fetch("http://localhost:3000/upload", {
           method: "POST",
+          headers: authHeader(),
           body: formData,
         });
 
@@ -95,6 +107,15 @@ export default function App() {
           fileData = await uploadRes.json();
           fileCtxPrefix = `[Document Attached: ${pendingFile.name}]\n`;
           setPendingFile(null); // Clear after upload
+          // Remember the indexed documentId so follow-up questions in this
+          // chat keep retrieving against the same uploaded document.
+          setDocuments((prev) => ({
+            ...prev,
+            [activeChatId]: { id: fileData.documentId, name: fileData.documentName },
+          }));
+        } else if (uploadRes.status === 401) {
+          handleAuthExpired();
+          return;
         }
       } catch (err) {
         console.error("Upload failed:", err);
@@ -107,7 +128,7 @@ export default function App() {
       time: new Date().toLocaleTimeString(),
     };
 
-    updateChatMessages([...messages, userMsg]);
+    updateChatMessages([...messages, userMsg], activeChatId);
     setInput("");
     setLoading(true);
 
@@ -134,7 +155,7 @@ export default function App() {
             text: fakeText,
             time: new Date().toLocaleTimeString(),
           },
-        ]);
+        ], activeChatId);
         setLoading(false);
       }, 800);
       return; // Stop here, do not call API
@@ -154,10 +175,10 @@ export default function App() {
           text: `## ⚠️ API Limit Reached\n\nYou have used all 20 API requests.\n\nPlease switch to "Local Mock (Free)" mode.`,
           time: new Date().toLocaleTimeString(),
         },
-      ]);
+      ], activeChatId);
       setLoading(false);
       // Turn off UI usage
-      setUseAI(false); 
+      setUseAI(false);
       return;
     }
 
@@ -175,18 +196,25 @@ export default function App() {
         .map((m) => `${m.role}: ${m.text}`)
         .join("\n");
 
-      const payload = { 
-        skill, 
+      const payload = {
+        skill,
         input,
         history: historyText,
-        context: fileData // Optional direct RAG context
+        // Scope RAG retrieval to the document uploaded in this chat (if any),
+        // not just the one upload that happened to accompany this message.
+        documentId: documents[activeChatId]?.id || fileData?.documentId || null,
       };
 
       const res = await fetch("http://localhost:3000/generate", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeader() },
         body: JSON.stringify(payload),
       });
+
+      if (res.status === 401) {
+        handleAuthExpired();
+        return;
+      }
 
       if (!res.ok) {
         const errorText = await res.text();
@@ -201,7 +229,7 @@ export default function App() {
       setMessages((prev) => [
         ...prev,
         { role: "ai", text: "", time: new Date().toLocaleTimeString() },
-      ]);
+      ], activeChatId);
 
       const reader = res.body.getReader();
       const decoder = new TextDecoder("utf-8");
@@ -216,7 +244,7 @@ export default function App() {
         aiText += cleanChunk;
 
         // ✅ Fix: Use functional state update to avoid 'aiText' closure issues
-        const currentAiText = aiText; 
+        const currentAiText = aiText;
         setMessages((prev) => {
           const updated = [...prev];
           if (updated.length > 0) {
@@ -226,7 +254,7 @@ export default function App() {
             };
           }
           return updated;
-        });
+        }, activeChatId);
       }
 
       setLoading(false);
@@ -236,15 +264,26 @@ export default function App() {
       setMessages((prev) => [
         ...prev,
         { role: "ai", text: "❌ " + (err.message || err), time: new Date().toLocaleTimeString() },
-      ]);
+      ], activeChatId);
       setLoading(false);
     }
   };
 
-  const updateChatMessages = (newMessages) => {
+  const authHeader = () => {
+    const token = localStorage.getItem("token");
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  };
+
+  const handleAuthExpired = () => {
+    localStorage.removeItem("token");
+    setIsAuth(false);
+    setLoading(false);
+  };
+
+  const updateChatMessages = (newMessages, chatId = currentChatId) => {
     setChats((prev) =>
       prev.map((chat) =>
-        chat.id === currentChatId
+        chat.id === chatId
           ? { ...chat, messages: newMessages }
           : chat
       )
