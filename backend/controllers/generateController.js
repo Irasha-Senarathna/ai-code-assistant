@@ -1,76 +1,71 @@
-const { callGemini } = require("../services/aiService");
+const { getSkillPrompt } = require("../services/skillService");
+const { streamGemini } = require("../services/aiService");
 const { getEmbedding } = require("../services/embeddingService");
 const { searchEmbedding } = require("../services/vectorDB");
 
 const generateResponse = async (req, res) => {
   try {
-    const { input, history } = req.body;
+    const { skill, input, history, documentId } = req.body;
 
     if (!input) {
       return res.status(400).json({ error: "Input required" });
     }
 
-    // 🔍 Convert query to embedding
-    const queryEmbedding = await getEmbedding(input);
+    const skillText = getSkillPrompt(skill || "explain");
 
-    // 🔍 Search similar chunks
-    const relevantChunks = searchEmbedding(queryEmbedding);
+    // RAG retrieval: embed the question, pull the top-k most similar chunks
+    // (scoped to the uploaded document, if one is attached to this chat).
+    let context = "No relevant context found.";
+    try {
+      const queryEmbedding = await getEmbedding(input);
+      const relevantChunks = searchEmbedding(queryEmbedding, 3, documentId || null);
+      if (relevantChunks.length > 0) {
+        context = relevantChunks.join("\n\n");
+      }
+    } catch (embedErr) {
+      console.error("Retrieval step failed (continuing without context):", embedErr.message);
+    }
 
-    // 🧠 Build context
-    const context = relevantChunks.join("\n\n");
-
-    // Construct a grounded prompt with Conversation History
     const finalPrompt = [
-      "You are a professional AI assistant.",
-      "Answer using the knowledge context provided below. If you don't know the answer, say 'Not found in knowledge base.'",
+      skillText,
+      "",
+      "Answer using the knowledge context below when it's relevant to the user's request.",
+      "If the context doesn't help, answer from general knowledge instead.",
       "",
       "Conversation History:",
       history || "No previous history.",
       "",
       "Knowledge Context:",
-      context || "No relevant context found.",
+      context,
       "",
       "User Request:",
-      input
+      input,
     ].join("\n");
 
-    let aiResponse;
-
-    try {
-      aiResponse = await callGemini(finalPrompt);
-    } catch (error) {
-      console.error("⚠️ Gemini failed, using fallback:", error.message);
-
-      // Fixed: Removed undefined kbContext reference
-      aiResponse = [
-        "## ⚠️ Fallback Mode Activated",
-        "",
-        "The AI service is currently unavailable.",
-        "",
-        "### 🔹 Your Input",
-        input,
-        "",
-        "### 🔹 Relevant Context Found:",
-        context || "No relevant context found in the knowledge base."
-      ].join("\n");
-    }
-
-    // Streaming the response to the client
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-cache");
     res.setHeader("Connection", "keep-alive");
+    if (typeof res.flushHeaders === "function") res.flushHeaders();
 
-    const words = aiResponse.split(" ");
-    for (let i = 0; i < words.length; i++) {
-        res.write(words[i] + " ");
-        await new Promise(r => setTimeout(r, 20)); 
+    try {
+      for await (const chunk of streamGemini(finalPrompt)) {
+        res.write(`data: ${chunk}\n\n`);
+      }
+    } catch (streamErr) {
+      console.error("Gemini stream failed:", streamErr.message);
+      res.write(`data: \n\n`);
+      res.write(`data: ## Error\n`);
+      res.write(`data: The AI service is currently unavailable: ${streamErr.message}\n\n`);
     }
-    
-    res.end(); 
 
+    res.end();
   } catch (error) {
     console.error("Error in generateResponse:", error);
-    res.status(500).json({ error: error.message });
+    if (!res.headersSent) {
+      res.status(500).json({ error: error.message });
+    } else {
+      res.end();
+    }
   }
 };
 

@@ -1,3 +1,6 @@
+const fs = require("fs");
+const path = require("path");
+const crypto = require("crypto");
 const { extractTextFromPDF } = require("../services/pdfService");
 const { chunkText } = require("../services/chunkService");
 const { getEmbedding } = require("../services/embeddingService");
@@ -11,28 +14,42 @@ const processPDF = async (req, res) => {
 
     const filePath = req.file.path;
     const documentName = req.file.originalname;
+    const ext = path.extname(documentName).toLowerCase();
 
-    const text = await extractTextFromPDF(filePath);
+    let text;
+    try {
+      text = ext === ".pdf"
+        ? await extractTextFromPDF(filePath)
+        : fs.readFileSync(filePath, "utf-8");
+    } finally {
+      // Clean up the temp upload regardless of extraction outcome.
+      fs.unlink(filePath, () => {});
+    }
+
+    if (!text || !text.trim()) {
+      return res.status(400).json({ error: "Could not extract any text from the uploaded file" });
+    }
+
+    const documentId = crypto.randomUUID();
     const chunks = chunkText(text);
 
-    for (let chunk of chunks) {
+    for (const chunk of chunks) {
       if (!chunk.trim()) continue;
       const embedding = await getEmbedding(chunk);
-      storeEmbedding(chunk, embedding, documentName);
+      storeEmbedding(chunk, embedding, documentId, documentName);
     }
-    
-    // Save DB to disk
+
     saveDB();
 
     res.json({
-      message: "✅ PDF uploaded and processed successfully",
-      chunks: chunks.length,
+      message: "File processed and indexed for retrieval",
+      documentId,
       documentName,
+      chunks: chunks.length,
     });
-
   } catch (err) {
-    console.error("PDF Upload Error:", err);
-    res.status(500).json({ error: "PDF processing failed" });
+    console.error("Upload error:", err);
+    res.status(500).json({ error: "File processing failed: " + err.message });
   }
 };
 
