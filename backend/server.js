@@ -2,61 +2,44 @@ const express = require("express");
 const cors = require("cors");
 require("dotenv").config();
 
-// PDF & Embedding logic
-const { extractTextFromPDF } = require("./services/pdfService");
-const { chunkText } = require("./services/chunkService");
-const { getEmbedding } = require("./services/embeddingService");
-const { storeEmbedding, loadDB } = require("./services/vectorDB");
-
-const connectDB = require("./config/db");
-
-connectDB();
+const { loadDB } = require("./services/vectorDB");
 
 const authRoute = require("./routes/authRoute");
+const generateRoute = require("./routes/generateRoute");
+const uploadRoute = require("./routes/uploadRoute");
 
 const app = express();
 
 app.use(cors());
 app.use(express.json());
 
-app.use("/auth", authRoute);
-
-// Routes
-const generateRoute = require("./routes/generateRoute");
-const uploadRoute = require("./routes/uploadRoute");
-
-// Load existing Vector DB from disk
+// Load the (file-backed, in-memory) vector store from disk if it exists.
 loadDB();
 
-async function loadPDF() {
-  try {
-    const text = await extractTextFromPDF("./data/sample.pdf");
-    const chunks = chunkText(text);
-
-    console.log("Chunks created:", chunks.length);
-
-    for (let chunk of chunks) {
-      if (!chunk.trim()) continue;
-      const embedding = await getEmbedding(chunk);
-      storeEmbedding(chunk, embedding);
-    }
-
-    console.log("✅ PDF processed into vector DB");
-  } catch (error) {
-    console.warn("⚠️ PDF skipping load (sample.pdf might not exist yet):", error.message);
-  }
-}
-
-// Load RAG Pipeline on startup (Optional: remove if you only want manual uploads)
-// loadPDF(); 
-
 app.get("/", (req, res) => {
-  res.send("AI Code Assistant is running 🚀");
+  res.send("AI Code Assistant backend is running");
 });
 
+app.use("/auth", authRoute);
 app.use("/generate", generateRoute);
 app.use("/upload", uploadRoute);
 
-app.listen(3000, () => {
-  console.log("Server running on port 3000");
+// Catch-all error handler so unexpected errors come back as JSON, not an
+// Express HTML stack trace page.
+app.use((err, req, res, next) => {
+  console.error("Unhandled error:", err);
+  if (res.headersSent) return next(err);
+  res.status(500).json({ error: err.message || "Internal server error" });
 });
+
+const PORT = process.env.PORT || 3000;
+
+if (process.env.MOCK_AI === "true") {
+  console.log("MOCK_AI=true — Gemini calls (embeddings + generation) are mocked, no API key required.");
+}
+
+app.listen(PORT, () => {
+  console.log(`Server running on port ${PORT}`);
+});
+
+module.exports = app;

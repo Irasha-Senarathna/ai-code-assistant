@@ -1,6 +1,13 @@
-const User = require("../models/User");
 const jwt = require("jsonwebtoken");
 const bcrypt = require("bcryptjs");
+const { findUserByEmail, createUser } = require("../utils/userStore");
+
+const SALT_ROUNDS = 10;
+
+function signToken(user) {
+  const secret = process.env.JWT_SECRET || "dev_secret_do_not_use_in_production";
+  return jwt.sign({ id: user.id, email: user.email }, secret, { expiresIn: "7d" });
+}
 
 // REGISTER
 const register = async (req, res) => {
@@ -10,17 +17,24 @@ const register = async (req, res) => {
     if (!email || !password) {
       return res.status(400).json({ error: "Email & password required" });
     }
+    if (password.length < 6) {
+      return res.status(400).json({ error: "Password must be at least 6 characters" });
+    }
 
-    const existing = await User.findOne({ email });
-    if (existing) return res.status(400).json({ error: "User already exists" });
+    if (findUserByEmail(email)) {
+      return res.status(400).json({ error: "User already exists" });
+    }
 
-    const hashedPassword = await bcrypt.hash(password, 10);
-    const user = await User.create({ email, password: hashedPassword });
-    
-    return res.json({ message: "? User registered successfully", user: { id: user._id, email: user.email } });
+    const passwordHash = await bcrypt.hash(password, SALT_ROUNDS);
+    const user = createUser({ email, passwordHash });
+
+    return res.status(201).json({
+      message: "User registered successfully",
+      user: { id: user.id, email: user.email },
+    });
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: "Registration failed or Database not connected" });
+    console.error("Register error:", err);
+    res.status(500).json({ error: "Registration failed" });
   }
 };
 
@@ -33,17 +47,17 @@ const login = async (req, res) => {
       return res.status(400).json({ error: "Email & password required" });
     }
 
-    const user = await User.findOne({ email });
-    if (!user) return res.status(400).json({ error: "User not found" });
+    const user = findUserByEmail(email);
+    if (!user) return res.status(401).json({ error: "Invalid email or password" });
 
-    const match = await bcrypt.compare(password, user.password);
-    if (!match) return res.status(400).json({ error: "Wrong password" });
+    const match = await bcrypt.compare(password, user.passwordHash);
+    if (!match) return res.status(401).json({ error: "Invalid email or password" });
 
-    const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET || "dev_secret", { expiresIn: "7d" });
-    return res.json({ message: "? Login success", token });
+    const token = signToken(user);
+    return res.json({ message: "Login success", token });
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: "Login failed or Database not connected" });
+    console.error("Login error:", err);
+    res.status(500).json({ error: "Login failed" });
   }
 };
 
