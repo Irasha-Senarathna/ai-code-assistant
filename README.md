@@ -142,6 +142,83 @@ This is a demo project, not a production system. Specifically:
   CRA's dev server and the backend both default to port 3000, so you have
   to move one of them.
 
+## Bugs found during development (and how they were fixed)
+
+Worth knowing cold if asked "tell me about a bug you found" — these are real,
+not illustrative:
+
+1. **The repo didn't actually build as first pushed.** `frontend/src/App.js`
+   imported `pages/AuthPage.js` and `components/ChatMessage.js`, but neither
+   file had ever been committed — they only existed on a local machine.
+   Anyone cloning the repo got an immediate compile error. Fixed by
+   committing the missing files and verifying `npm run build` succeeds from
+   a completely fresh `git clone`.
+2. **`/upload` didn't exist on the backend at all.** The frontend's
+   file-upload UI called an endpoint that 404'd every time — the "RAG"
+   feature was advertised but non-functional. Built the real route:
+   extract → chunk → embed → store, scoped by a `documentId`.
+3. **Retrieved context was silently dropped.** Even after `/upload` worked,
+   `generateController.js` only read `{ skill, input }` from the request
+   body — the `context`/`documentId` the frontend sent was ignored. Fixed by
+   threading `documentId` through to a real cosine-similarity retrieval
+   step.
+4. **Backend and frontend disagreed on the response format.** The frontend
+   expected a streamed SSE response; the backend sent one plain
+   `res.json(...)` blob. Real AI mode would have rendered raw JSON text in
+   the chat bubble. Fixed by implementing real Gemini streaming
+   (`generateContentStream`) framed as SSE on the backend, with a matching
+   reader on the frontend.
+5. **Auth was purely cosmetic.** The login gate just checked
+   `localStorage.getItem("token")` — nothing on the server ever issued or
+   verified a token. Replaced with real bcrypt-hashed credentials and
+   JWT-protected routes (`authMiddleware.js`).
+6. **The AI's replies rendered as one word per line** — found only by
+   actually opening the app in a browser and looking at a real response,
+   not by any automated test. Root cause: the backend wrote one
+   `data: <word>\n\n` SSE frame per streamed word, and the frontend
+   stripped `"data: "` prefixes without respecting SSE event boundaries.
+   Any newline that happened to be *inside* a chunk (e.g. the blank line
+   between a Markdown heading and the next paragraph) got corrupted by the
+   per-event `\n\n` separator, so every word landed in its own Markdown
+   paragraph. Fixed by JSON-encoding each SSE event's payload on the
+   backend and having the frontend buffer input until a real event
+   boundary before `JSON.parse`-ing it — this is the single best example
+   in this project of why "the tests pass" and "the feature works" are not
+   the same claim: the backend-level regression test (string equality on
+   decoded text) would have passed even with the bug, because it never
+   rendered the text as Markdown. Only a real browser screenshot caught it.
+
+## How to talk about this project in an interview
+
+**"Walk me through the RAG pipeline."**
+A file is uploaded → text extracted (plain read for `.txt`, `pdf-parse` for
+`.pdf`) → split into ~500-character chunks → each chunk embedded via
+Gemini's `text-embedding-004` → stored in memory, scoped to a `documentId`.
+When a question comes in, it's embedded the same way, compared against the
+stored chunk vectors by cosine similarity, and the top 3 matches are
+injected into the prompt alongside the skill instructions and conversation
+history before calling Gemini.
+
+**"Why an in-memory vector store instead of Pinecone/a real vector DB?"**
+At the scale of "one user's uploaded document per chat," a flat in-memory
+array with cosine similarity is simpler, has zero external dependencies,
+and is exactly as correct as a dedicated vector DB — the complexity of a
+real vector database only pays for itself at a scale (millions of vectors,
+persistence across restarts, multi-tenant isolation) this project doesn't
+have. Worth saying out loud: this is a deliberate scope decision, not an
+oversight.
+
+**"What would you change before running this in production?"**
+Replace the JSON-file user/vector store with a real database (so it
+survives restarts and works across multiple instances), add refresh
+tokens and rate limiting to the auth layer, and persist embeddings instead
+of recomputing them — all called out explicitly in Honest Limitations
+below, not hidden.
+
+**"Tell me about a bug you found."** → use #6 above. It's the strongest
+story here: a bug that every automated test missed and only showed up
+when the app was actually used.
+
 ## Tests / CI
 
 - `npm test` (root) runs Jest + Supertest backend tests for `/auth` and
