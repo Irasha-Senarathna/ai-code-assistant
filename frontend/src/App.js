@@ -234,14 +234,39 @@ export default function App() {
       const reader = res.body.getReader();
       const decoder = new TextDecoder("utf-8");
       let aiText = "";
+      let buffer = "";
+
+      // SSE framing: events are separated by a blank line ("\n\n"); each
+      // "data: " line carries one JSON-encoded string. Buffer across reads
+      // because a single read() can split an event mid-frame, and the
+      // "\n\n" separator itself must never end up inside the rendered text
+      // (it previously did, which made every streamed word render as its
+      // own Markdown paragraph).
+      const flushCompleteEvents = () => {
+        let boundary;
+        while ((boundary = buffer.indexOf("\n\n")) !== -1) {
+          const rawEvent = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+
+          const dataLine = rawEvent.replace(/^data: /, "");
+          if (!dataLine) continue;
+
+          let piece;
+          try {
+            piece = JSON.parse(dataLine);
+          } catch {
+            piece = dataLine; // backwards-compatible with plain-text events
+          }
+          aiText += piece;
+        }
+      };
 
       while (true) {
         const { value, done } = await reader.read();
         if (done) break;
 
-        const chunk = decoder.decode(value, { stream: true });
-        const cleanChunk = chunk.replace(/^data: /gm, "");
-        aiText += cleanChunk;
+        buffer += decoder.decode(value, { stream: true });
+        flushCompleteEvents();
 
         // ✅ Fix: Use functional state update to avoid 'aiText' closure issues
         const currentAiText = aiText;

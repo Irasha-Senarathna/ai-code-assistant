@@ -49,13 +49,15 @@ const generateResponse = async (req, res) => {
 
     try {
       for await (const chunk of streamGemini(finalPrompt)) {
-        res.write(`data: ${chunk}\n\n`);
+        // JSON-encode the payload so chunk-internal newlines/spaces survive
+        // SSE framing intact — each "data: " line is one JSON string, and
+        // the blank line after it only ever means "event boundary", never
+        // "paragraph break" in the reconstructed text.
+        res.write(`data: ${JSON.stringify(chunk)}\n\n`);
       }
     } catch (streamErr) {
       console.error("Gemini stream failed:", streamErr.message);
-      res.write(`data: \n\n`);
-      res.write(`data: ## Error\n`);
-      res.write(`data: The AI service is currently unavailable: ${streamErr.message}\n\n`);
+      res.write(`data: ${JSON.stringify(`\n\n## Error\nThe AI service is currently unavailable: ${streamErr.message}`)}\n\n`);
     }
 
     res.end();

@@ -48,12 +48,19 @@ describe("POST /generate", () => {
     expect(res.status).toBe(400);
   });
 
-  // Mirrors the frontend's SSE decoding (App.js: chunk.replace(/^data: /gm, "")).
-  // Each mocked word is written as its own "data: <word>\n\n" frame, so after
-  // stripping the "data: " prefixes, words end up newline- rather than
-  // space-separated; collapse whitespace for readable substring assertions.
-  function stripSSE(raw) {
-    return raw.replace(/^data: /gm, "").replace(/\s+/g, " ");
+  // Mirrors the frontend's SSE decoding (App.js: each "data: " line is one
+  // JSON-encoded string; events are separated by a blank line). Reassembling
+  // this way must reproduce the exact original text, including the blank
+  // lines between Markdown paragraphs/headings — those blank lines live
+  // *inside* a JSON-encoded chunk's "\n\n", never as bare literal text
+  // between "data: " lines.
+  function decodeSSE(raw) {
+    return raw
+      .split("\n\n")
+      .map((event) => event.replace(/^data: /, ""))
+      .filter(Boolean)
+      .map((line) => JSON.parse(line))
+      .join("");
   }
 
   it("streams a mocked SSE response for an authenticated request with no retrieved context", async () => {
@@ -68,8 +75,12 @@ describe("POST /generate", () => {
     expect(res.headers["content-type"]).toMatch(/text\/event-stream/);
     expect(res.text).toContain("data: ");
 
-    const decoded = stripSSE(res.text);
-    expect(decoded).toMatch(/Mock AI Response/);
+    const decoded = decodeSSE(res.text);
+    // Regression guard: the Markdown heading must reconstruct on its own
+    // line, with a real paragraph break before the next section — not
+    // run together with it (the original bug: every streamed word landed
+    // in its own Markdown paragraph instead of this structure surviving).
+    expect(decoded).toMatch(/^## Mock AI Response\n\n/);
     expect(decoded).toMatch(/No matching context/);
   });
 
@@ -82,6 +93,6 @@ describe("POST /generate", () => {
       .send({ skill: "explain", input: "Where is the Eiffel Tower?", documentId: "doc-1" });
 
     expect(res.status).toBe(200);
-    expect(stripSSE(res.text)).toMatch(/cosine-similarity/);
+    expect(decodeSSE(res.text)).toMatch(/cosine-similarity/);
   });
 });
